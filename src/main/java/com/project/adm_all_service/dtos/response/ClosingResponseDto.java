@@ -39,11 +39,13 @@ public record ClosingResponseDto(
     }
 
     public record DayEntryDto(
+            Long launchId,
             LocalDate date,
             String status,   // PRESENCE, ABSENCE, FALTA
             BigDecimal overtimeHours,
             String observation,
-            BigDecimal dailyValue    // valor da diária definido pelo gestor para este dia
+            BigDecimal dailyValue,   // valor da diária definido pelo gestor para este registro específico
+            boolean doubleShift      // true quando o colaborador possui mais de uma presença nesta data
     ) {
     }
 }

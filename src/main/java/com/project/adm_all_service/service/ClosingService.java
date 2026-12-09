@@ -1,8 +1,10 @@
 package com.project.adm_all_service.service;
 
+import com.project.adm_all_service.dtos.request.GestorDailyValueItemDto;
 import com.project.adm_all_service.dtos.request.GestorSaveDailyValuesRequestDto;
 import com.project.adm_all_service.dtos.response.ClosingResponseDto;
 import com.project.adm_all_service.enums.StatusLaunch;
+import com.project.adm_all_service.exception.BusinessException;
 import com.project.adm_all_service.exception.ResourceNotFoundException;
 import com.project.adm_all_service.model.*;
 import com.project.adm_all_service.repository.*;
@@ -15,6 +17,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -25,34 +28,74 @@ public class ClosingService {
     private final EnterpriseRepository enterpriseRepository;
     private final ClosingRepository closingRepository;
     private final LaunchAppointmentRepository launchAppointmentRepository;
+    private final DoubleShiftService doubleShiftService;
 
     public ClosingService(NoteIndicatorRepository noteIndicatorRepository,
                           CityRepository cityRepository,
                           EnterpriseRepository enterpriseRepository,
                           ClosingRepository closingRepository,
-                          LaunchAppointmentRepository launchAppointmentRepository) {
+                          LaunchAppointmentRepository launchAppointmentRepository,
+                          DoubleShiftService doubleShiftService) {
         this.noteIndicatorRepository = noteIndicatorRepository;
         this.cityRepository = cityRepository;
         this.enterpriseRepository = enterpriseRepository;
         this.closingRepository = closingRepository;
         this.launchAppointmentRepository = launchAppointmentRepository;
+        this.doubleShiftService = doubleShiftService;
     }
 
     /**
-     * Salva os valores de diária por dia por colaborador definidos pelo gestor.
-     * Atualiza o campo dailyValue em cada LaunchAppointment correspondente.
+     * Salva os valores de diária por lançamento definidos pelo gestor.
+     * Suporta múltiplos lançamentos no mesmo dia para o mesmo colaborador (dobra) via launchId.
      */
     @Transactional
     public void saveDailyValues(GestorSaveDailyValuesRequestDto request) {
-        for (var item : request.dailyValues()) {
-            LocalDate date = LocalDate.parse(item.date());
-            launchAppointmentRepository
-                    .findByCollaborator_IdAndNoteIndicator_AppointmentDateAndNoteIndicator_Enterprise_Id(
-                            item.collaboratorId(), date, request.enterpriseId())
-                    .ifPresent(la -> {
-                        la.setDailyValue(item.dailyValue());
-                        launchAppointmentRepository.save(la);
-                    });
+        if (request.dailyValues() == null || request.dailyValues().isEmpty()) {
+            return;
+        }
+
+        List<Long> launchIds = request.dailyValues().stream()
+                .map(GestorDailyValueItemDto::launchId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+
+        Map<Long, LaunchAppointment> launchesById = launchIds.isEmpty()
+                ? Collections.emptyMap()
+                : launchAppointmentRepository.findAllWithEnterpriseByIdIn(launchIds).stream()
+                        .collect(Collectors.toMap(LaunchAppointment::getId, Function.identity()));
+
+        List<LaunchAppointment> toSave = new ArrayList<>();
+
+        for (GestorDailyValueItemDto item : request.dailyValues()) {
+            if (item.launchId() != null) {
+                LaunchAppointment la = launchesById.get(item.launchId());
+                if (la == null) {
+                    continue;
+                }
+                if (!la.getNoteIndicator().getEnterprise().getId().equals(request.enterpriseId())) {
+                    throw new BusinessException("O lançamento informado não pertence à empresa selecionada.");
+                }
+                la.setDailyValue(item.dailyValue());
+                toSave.add(la);
+            } else if (item.collaboratorId() != null && item.date() != null) {
+                LocalDate date = LocalDate.parse(item.date());
+                List<LaunchAppointment> matching = launchAppointmentRepository
+                        .findByCollaborator_IdAndNoteIndicator_AppointmentDate(item.collaboratorId(), date)
+                        .stream()
+                        .filter(la -> la.getNoteIndicator() != null
+                                && la.getNoteIndicator().getEnterprise() != null
+                                && la.getNoteIndicator().getEnterprise().getId().equals(request.enterpriseId()))
+                        .toList();
+                for (LaunchAppointment la : matching) {
+                    la.setDailyValue(item.dailyValue());
+                    toSave.add(la);
+                }
+            }
+        }
+
+        if (!toSave.isEmpty()) {
+            launchAppointmentRepository.saveAll(toSave);
         }
     }
 
@@ -60,6 +103,7 @@ public class ClosingService {
      * Gera o relatório de fechamento da quinzena para uma empresa e cidade.
      * Horas extras = 10% do valor da diária.
      */
+    @Transactional(readOnly = true)
     public ClosingResponseDto generateClosing(Long cityId, Long enterpriseId,
                                                Integer month, Integer year,
                                                Integer fortnight, BigDecimal dailyValue) {
@@ -85,6 +129,9 @@ public class ClosingService {
         // (carrega LaunchAppointments e Collaborators em uma única query, eliminando N+1).
         List<NoteIndicator> noteIndicators = noteIndicatorRepository
                 .findByEnterpriseWithLaunchesAndCollaborators(enterpriseId, start, end);
+
+        // Dobras no período considerando todas as empresas (para sinalizar dobra entre empresas ou na mesma)
+        Set<DoubleShiftKey> doubleShifts = doubleShiftService.findByPeriod(start, end);
 
         // Verifica se existe fechamento registrado
         Optional<Closing> existingClosing = closingRepository
@@ -115,9 +162,13 @@ public class ClosingService {
 
         for (Map.Entry<Long, List<LaunchAppointment>> entry : launchByCollaborator.entrySet()) {
             Collaborator collaborator = entry.getValue().get(0).getCollaborator();
-            List<LaunchAppointment> launches = entry.getValue();
+            List<LaunchAppointment> launches = entry.getValue().stream()
+                    .sorted(Comparator.comparing(
+                            LaunchAppointment::getId,
+                            Comparator.nullsLast(Comparator.naturalOrder())))
+                    .toList();
 
-            // Dias com presença
+            // Registros com presença (cada turno de dobra conta uma diária)
             long presenceDays = launches.stream()
                     .filter(la -> la.getStatusLaunch() == StatusLaunch.PRESENCE)
                     .count();
@@ -130,7 +181,7 @@ public class ClosingService {
 
             BigDecimal collabDailyValue = dailyValue != null ? dailyValue : BigDecimal.ZERO;
 
-            // Soma o valor de diária salvo por dia; se não salvo ainda, usa o valor global como fallback
+            // Soma o valor de diária salvo por registro; se não salvo ainda, usa o valor global como fallback
             BigDecimal totalDailyValue = launches.stream()
                     .filter(la -> la.getStatusLaunch() == StatusLaunch.PRESENCE)
                     .map(la -> la.getDailyValue() != null ? la.getDailyValue() : collabDailyValue)
@@ -152,28 +203,33 @@ public class ClosingService {
             totalDiarias = totalDiarias.add(totalDailyValue);
             totalOvertimeValue = totalOvertimeValue.add(overtimeValue);
 
-            // Monta os dias
+            // Monta os registros por dia — preserva TODOS os lançamentos na mesma data (sem sobrescrever)
             List<ClosingResponseDto.DayEntryDto> days = new ArrayList<>();
             for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
                 final LocalDate date = d;
-                Optional<LaunchAppointment> launch = launches.stream()
+                List<LaunchAppointment> dayLaunches = launches.stream()
                         .filter(la -> {
                             NoteIndicator ni = la.getNoteIndicator();
                             return ni != null && date.equals(ni.getAppointmentDate());
                         })
-                        .findFirst();
+                        .toList();
 
-                if (launch.isPresent()) {
-                    LaunchAppointment la = launch.get();
-                    days.add(new ClosingResponseDto.DayEntryDto(
-                            date,
-                            la.getStatusLaunch() != null ? la.getStatusLaunch().name() : null,
-                            la.getOvertime(),
-                            la.getObservation(),
-                            la.getDailyValue()
-                    ));
+                boolean isDoubleShift = doubleShifts.contains(new DoubleShiftKey(collaborator.getId(), date));
+
+                if (!dayLaunches.isEmpty()) {
+                    for (LaunchAppointment la : dayLaunches) {
+                        days.add(new ClosingResponseDto.DayEntryDto(
+                                la.getId(),
+                                date,
+                                la.getStatusLaunch() != null ? la.getStatusLaunch().name() : null,
+                                la.getOvertime(),
+                                la.getObservation(),
+                                la.getDailyValue(),
+                                isDoubleShift && la.getStatusLaunch() == StatusLaunch.PRESENCE
+                        ));
+                    }
                 } else {
-                    days.add(new ClosingResponseDto.DayEntryDto(date, null, null, null, null));
+                    days.add(new ClosingResponseDto.DayEntryDto(null, date, null, null, null, null, false));
                 }
             }
 
