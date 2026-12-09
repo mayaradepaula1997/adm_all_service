@@ -14,16 +14,28 @@ import com.project.adm_all_service.repository.CityRepository;
 import com.project.adm_all_service.repository.CollaboratorRepository;
 import com.project.adm_all_service.repository.EnterpriseRepository;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Predicate;
 import java.time.LocalDate;
 import java.time.Period;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class CollaboratorService {
@@ -96,31 +108,112 @@ public class CollaboratorService {
         return collaboratorMapper.toResponse(saved);
     }
 
-    // Listar todos os colaboradores por paginação
-    public Page<CollaboratorResponseDTO> listAll(int page, int size) {
+    /**
+     * Lista colaboradores com paginação, filtros opcionais por empresa/cidade(s) e busca textual
+     * por nome, CPF, cidade ou empresa vinculada.
+     * Carrega city e enterprises em lote para evitar N+1 na serialização da página.
+     */
+    @Transactional(readOnly = true)
+    public Page<CollaboratorResponseDTO> search(
+            Long enterpriseId,
+            Long cityId,
+            List<Long> cityIds,
+            String search,
+            int page,
+            int size) {
+
         Pageable pageable = PageRequest.of(page, size, Sort.by("name").ascending());
-        return collaboratorRepository.findAll(pageable).map(collaboratorMapper::toResponse);
+
+        Specification<Collaborator> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            boolean needsDistinct = false;
+
+            if (enterpriseId != null) {
+                Join<Collaborator, Enterprise> enterpriseFilterJoin = root.join("enterprises", JoinType.INNER);
+                predicates.add(cb.equal(enterpriseFilterJoin.get("id"), enterpriseId));
+                needsDistinct = true;
+            }
+
+            if (cityId != null) {
+                predicates.add(cb.equal(root.get("city").get("id"), cityId));
+            } else if (cityIds != null && !cityIds.isEmpty()) {
+                predicates.add(root.get("city").get("id").in(cityIds));
+            }
+
+            if (search != null && !search.isBlank()) {
+                String trimmed = search.trim();
+                String pattern = "%" + trimmed.toLowerCase(Locale.ROOT) + "%";
+                String digitsOnly = trimmed.replaceAll("\\D", "");
+
+                Join<Collaborator, City> cityJoin = root.join("city", JoinType.LEFT);
+                Join<Collaborator, Enterprise> enterpriseSearchJoin = root.join("enterprises", JoinType.LEFT);
+                needsDistinct = true;
+
+                List<Predicate> searchPredicates = new ArrayList<>();
+                searchPredicates.add(cb.like(cb.lower(root.get("name")), pattern));
+                searchPredicates.add(cb.like(cb.lower(root.get("cpf")), pattern));
+                searchPredicates.add(cb.like(cb.lower(cityJoin.get("name")), pattern));
+                searchPredicates.add(cb.like(cb.lower(enterpriseSearchJoin.get("name")), pattern));
+
+                if (!digitsOnly.isEmpty() && !digitsOnly.equals(trimmed)) {
+                    searchPredicates.add(cb.like(root.get("cpf"), "%" + digitsOnly + "%"));
+                }
+
+                predicates.add(cb.or(searchPredicates.toArray(new Predicate[0])));
+            }
+
+            if (needsDistinct && query != null) {
+                query.distinct(true);
+            }
+
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        Page<Collaborator> collaboratorPage = collaboratorRepository.findAll(spec, pageable);
+        if (collaboratorPage.isEmpty()) {
+            return collaboratorPage.map(collaboratorMapper::toResponse);
+        }
+
+        List<Long> orderedIds = collaboratorPage.getContent().stream()
+                .map(Collaborator::getId)
+                .toList();
+
+        Map<Long, Collaborator> hydratedById = collaboratorRepository
+                .findAllWithCityAndEnterprisesByIdIn(orderedIds)
+                .stream()
+                .collect(Collectors.toMap(Collaborator::getId, Function.identity()));
+
+        List<CollaboratorResponseDTO> dtos = orderedIds.stream()
+                .map(hydratedById::get)
+                .filter(Objects::nonNull)
+                .map(collaboratorMapper::toResponse)
+                .toList();
+
+        return new PageImpl<>(dtos, pageable, collaboratorPage.getTotalElements());
+    }
+
+    // Listar todos os colaboradores por paginação
+    @Transactional(readOnly = true)
+    public Page<CollaboratorResponseDTO> listAll(int page, int size) {
+        return search(null, null, null, null, page, size);
     }
 
     // Listar colaboradores por empresa
+    @Transactional(readOnly = true)
     public Page<CollaboratorResponseDTO> listByEnterprise(Long enterpriseId, int page, int size) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by("name").ascending());
-        return collaboratorRepository.findByEnterprises_Id(enterpriseId, pageable)
-                .map(collaboratorMapper::toResponse);
+        return search(enterpriseId, null, null, null, page, size);
     }
 
     // Listar colaboradores por cidade
+    @Transactional(readOnly = true)
     public Page<CollaboratorResponseDTO> listByCity(Long cityId, int page, int size) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by("name").ascending());
-        return collaboratorRepository.findByCity_Id(cityId, pageable)
-                .map(collaboratorMapper::toResponse);
+        return search(null, cityId, null, null, page, size);
     }
 
     // Listar colaboradores por empresa e cidade
+    @Transactional(readOnly = true)
     public Page<CollaboratorResponseDTO> listByEnterpriseAndCity(Long enterpriseId, Long cityId, int page, int size) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by("name").ascending());
-        return collaboratorRepository.findByEnterprises_IdAndCity_Id(enterpriseId, cityId, pageable)
-                .map(collaboratorMapper::toResponse);
+        return search(enterpriseId, cityId, null, null, page, size);
     }
 
     // Listar colaborador por id

@@ -11,6 +11,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/collaborators")
 public class CollaboratorController {
@@ -34,19 +36,12 @@ public class CollaboratorController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "500") int size,
             @RequestParam(required = false) Long enterpriseId,
-            @RequestParam(required = false) Long cityId) {
+            @RequestParam(required = false) Long cityId,
+            @RequestParam(required = false) List<Long> cityIds,
+            @RequestParam(required = false) String search) {
 
-        Page<CollaboratorResponseDTO> collaborators;
-
-        if (enterpriseId != null && cityId != null) {
-            collaborators = collaboratorService.listByEnterpriseAndCity(enterpriseId, cityId, page, size);
-        } else if (enterpriseId != null) {
-            collaborators = collaboratorService.listByEnterprise(enterpriseId, page, size);
-        } else if (cityId != null) {
-            collaborators = collaboratorService.listByCity(cityId, page, size);
-        } else {
-            collaborators = collaboratorService.listAll(page, size);
-        }
+        Page<CollaboratorResponseDTO> collaborators = collaboratorService.search(
+                enterpriseId, cityId, cityIds, search, page, size);
 
         return ResponseEntity.ok(collaborators);
     }
