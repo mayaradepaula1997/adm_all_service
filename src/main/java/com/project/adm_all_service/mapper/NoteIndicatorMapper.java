@@ -2,8 +2,11 @@ package com.project.adm_all_service.mapper;
 
 import com.project.adm_all_service.dtos.response.NoteIndicatorResponseDto;
 import com.project.adm_all_service.model.*;
+import com.project.adm_all_service.service.DoubleShiftKey;
 
 import java.time.LocalDate;
+import java.util.Comparator;
+import java.util.Set;
 
 public class NoteIndicatorMapper {
 
@@ -26,8 +29,8 @@ public class NoteIndicatorMapper {
 
         return noteIndicator;
     }
-    //toDto
-    public static NoteIndicatorResponseDto toDto(NoteIndicator noteIndicator){
+    //toDto — doubleShifts contém os pares colaborador/data com mais de uma presença (dobra)
+    public static NoteIndicatorResponseDto toDto(NoteIndicator noteIndicator, Set<DoubleShiftKey> doubleShifts){
 
         return new NoteIndicatorResponseDto(
                 noteIndicator.getId(),
@@ -44,7 +47,14 @@ public class NoteIndicatorMapper {
 
                 noteIndicator.getLaunchAppointments()
                         .stream()
-                        .map(LaunchAppointmentMapper::toDto)
+                        .sorted(Comparator.comparing(
+                                LaunchAppointment::getId,
+                                Comparator.nullsLast(Comparator.naturalOrder())))
+                        .map(la -> LaunchAppointmentMapper.toDto(
+                                la,
+                                doubleShifts.contains(new DoubleShiftKey(
+                                        la.getCollaborator().getId(),
+                                        noteIndicator.getAppointmentDate()))))
                         .toList()
         );
     }

@@ -4,6 +4,10 @@ import com.project.adm_all_service.enums.StatusLaunch;
 
 import java.math.BigDecimal;
 
+/**
+ * doubleShift: true quando o colaborador possui mais de um lançamento de presença
+ * na mesma data (em qualquer empresa) — cenário de "dobra".
+ */
 public record LaunchAppointmentResponseDto(
 
         Long id,
@@ -11,6 +15,7 @@ public record LaunchAppointmentResponseDto(
         StatusLaunch statusLaunch,
         BigDecimal overtime,
         String observation,
-        BigDecimal dailyValue
+        BigDecimal dailyValue,
+        boolean doubleShift
 ) {
 }

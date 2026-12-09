@@ -24,8 +24,8 @@ public class LaunchAppointmentMapper {
 
     }
 
-    //toDto
-    public static LaunchAppointmentResponseDto toDto(LaunchAppointment launchAppointment){
+    //toDto — doubleShift indica se o colaborador possui mais de uma presença na mesma data
+    public static LaunchAppointmentResponseDto toDto(LaunchAppointment launchAppointment, boolean doubleShift){
 
         return  new LaunchAppointmentResponseDto(
                 launchAppointment.getId(),
@@ -33,7 +33,8 @@ public class LaunchAppointmentMapper {
                 launchAppointment.getStatusLaunch(),
                 launchAppointment.getOvertime(),
                 launchAppointment.getObservation(),
-                launchAppointment.getDailyValue()
+                launchAppointment.getDailyValue(),
+                doubleShift
         );
     }
 }
